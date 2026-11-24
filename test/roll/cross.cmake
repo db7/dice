@@ -19,6 +19,7 @@ file(WRITE "${root}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.20)
 project(cross_consumer LANGUAGES C CXX)
 add_subdirectory("${DICE_SOURCE}" dice EXCLUDE_FROM_ALL)
+set(GUEST_IDS guest-ids.h CACHE STRING "Standalone IDs filename")
 foreach(target runtime closed)
   add_library(${target} SHARED)
   if(target STREQUAL "runtime")
@@ -26,9 +27,27 @@ foreach(target runtime closed)
   else()
     set(config "${CMAKE_CURRENT_SOURCE_DIR}/closed.dice")
   endif()
-  add_dice_core(${target} "${config}")
+  if(target STREQUAL "closed" AND GUEST_IDS)
+    add_dice_core(${target} "${config}" IDS_HEADER "${GUEST_IDS}")
+    get_target_property(ids ${target} DICE_ROLL_IDS_HEADER)
+    get_filename_component(ids_dir "${ids}" DIRECTORY)
+    add_library(guest OBJECT guest.c)
+    target_include_directories(guest PRIVATE "${ids_dir}")
+    target_compile_definitions(guest PRIVATE IDS_HEADER="${GUEST_IDS}")
+    target_compile_options(guest PRIVATE -ffreestanding -nostdinc)
+    add_dependencies(guest ${target}-dice-generate)
+  else()
+    add_dice_core(${target} "${config}")
+  endif()
   add_dice_mods(${target} self pthread_create malloc)
 endforeach()
+]=])
+file(WRITE "${root}/guest.c" [=[
+#include IDS_HEADER
+#ifdef DICE_ROLLED
+#error Guest should only receive the numeric IDs
+#endif
+int guest_event = EVENT_DICE_NOP;
 ]=])
 file(WRITE "${root}/toolchain.cmake"
      "set(CMAKE_SYSTEM_NAME \"${HOST_SYSTEM}\")\n"
@@ -46,6 +65,7 @@ if(MAKE)
 endif()
 run("${CMAKE_COMMAND}" -S "${root}" -B "${build}" ${options}
     -DDICE_HOST_EXECUTABLE=)
+run("${CMAKE_COMMAND}" --build "${build}" --target guest -j 4)
 run("${CMAKE_COMMAND}" --build "${build}" --target runtime closed -j 4)
 foreach(tool dice/src/cli/dice-roll dice/src/cli/libsxp.a dice/deps/libtmplr.a)
   if(EXISTS "${build}/${tool}")
@@ -72,6 +92,19 @@ if(NOT before STREQUAL after)
   message(FATAL_ERROR "Unchanged cross build regenerated its runtime")
 endif()
 
+run("${CMAKE_COMMAND}" -S "${root}" -B "${build}" -DGUEST_IDS=wire.h)
+run("${CMAKE_COMMAND}" --build "${build}" --target guest -j 4)
+file(READ "${build}/closed-dice/dice.h" header)
+if(NOT header MATCHES "#include \"wire.h\"")
+  message(FATAL_ERROR "Renamed IDs header missing from runtime header")
+endif()
+run("${CMAKE_COMMAND}" -S "${root}" -B "${build}" -DGUEST_IDS=)
+run("${CMAKE_COMMAND}" --build "${build}" --target closed -j 4)
+file(READ "${build}/closed-dice/dice.h" header)
+if(NOT header MATCHES "#define EVENT_DICE_NOP [0-9]+")
+  message(FATAL_ERROR "Disabling IDS_HEADER did not restore combined output")
+endif()
+
 # An explicit host tool remains usable.
 set(override "${root}/override")
 run("${CMAKE_COMMAND}" -S "${root}" -B "${override}" ${options}
@@ -79,4 +112,12 @@ run("${CMAKE_COMMAND}" -S "${root}" -B "${override}" ${options}
 run("${CMAKE_COMMAND}" --build "${override}" --target runtime -j 4)
 if(EXISTS "${override}/dice/src/cli/dice-roll-host")
   message(FATAL_ERROR "Cross build ignored the supplied host executable")
+endif()
+
+# The host generator must also reject headers required only on other targets.
+run("${CMAKE_COMMAND}" -S "${root}" -B "${build}" -DGUEST_IDS=NList.H)
+execute_process(COMMAND "${CMAKE_COMMAND}" --build "${build}" --target closed-dice-generate
+                RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+if(result STREQUAL "0" OR NOT "${stdout}${stderr}" MATCHES "would shadow required header nlist.h")
+  message(FATAL_ERROR "Missing reserved header diagnostic: ${stdout}${stderr}")
 endif()

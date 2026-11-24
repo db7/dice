@@ -16,8 +16,10 @@ static int
 fail_rename(const char *from, const char *to)
 {
     static int failed;
-    const char *target = getenv("DICE_TEST_RENAME_FAIL");
-    if (!failed && target && !strcmp(to, target)) {
+    const char *target  = getenv("DICE_TEST_RENAME_FAIL");
+    const char *restore = getenv("DICE_TEST_RESTORE_FAIL");
+    if ((!failed && target && !strcmp(to, target)) ||
+        (failed && restore && !strcmp(to, restore))) {
         failed = 1;
         errno  = EIO;
         return -1;
