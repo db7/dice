@@ -87,6 +87,7 @@ static bool callbacks, extension_callbacks;
 static bool mempool_seen;
 static uint64_t mempool_size = 200 * 1024 * 1024;
 static char config_id[32];
+static int event_bound = 1, chain_bound = 7;
 static const char *input_name;
 static char *input_paths[LIMIT];
 static size_t ninputs;
@@ -1382,14 +1383,20 @@ resolve(void)
     /* Priorities and slot inlining change code shape, not the runtime/plugin
      * ABI. */
     uint64_t hash = UINT64_C(14695981039346656037);
+    hash          = hash_string(hash, "pubsub-bounds-v2");
     for (size_t i = 0; i < COUNT(sources); i++)
         hash = hash_string(hash, source_text(sources[i].name));
     char entry[256];
     for (size_t i = 0; i < nids; i++) {
+        int *bound = ids[i].chain ? &chain_bound : &event_bound;
+        if (ids[i].id >= *bound)
+            *bound = ids[i].id + 1;
         snprintf(entry, sizeof(entry), "%d:%.*s:%d", ids[i].chain,
                  NAME_SIZE - 1, ids[i].name, ids[i].id);
         hash = hash_string(hash, entry);
     }
+    snprintf(entry, sizeof(entry), "bounds:%d:%d", event_bound, chain_bound);
+    hash = hash_string(hash, entry);
     for (size_t i = 0; i < nsubs; i++) {
         snprintf(entry, sizeof(entry), "%d:%d:%d:%.*s", subs[i].chain,
                  subs[i].event, subs[i].slot, NAME_SIZE - 1, subs[i].handler);
@@ -1454,16 +1461,24 @@ first_id(size_t index)
 }
 
 static void
-emit_registry(FILE *out, bool chain)
+emit_id_validity(FILE *out, bool chain)
 {
-    const char *kind = chain ? "chain" : "event";
-    fprintf(out,
-            "DICE_HIDE bool dice_%s_valid_(%s_id id)\n{\n    switch (id) {\n",
-            kind, chain ? "chain" : "type");
+    fputs(chain ? "static inline int dice_chain_valid_(unsigned id)" :
+                  "DICE_HIDE bool dice_event_valid_(type_id id)",
+          out);
+    fputs("\n{\n    switch (id) {\n", out);
     for (size_t i = 0; i < nids; i++)
         if (ids[i].chain == chain && first_id(i) && (chain || ids[i].id))
             fprintf(out, "    case %d:\n", ids[i].id);
-    fputs("        return true;\n    default: return false;\n    }\n}\n", out);
+    fputs("        return 1;\n    default: return 0;\n    }\n}\n", out);
+}
+
+static void
+emit_registry(FILE *out, bool chain)
+{
+    const char *kind = chain ? "chain" : "event";
+    if (!chain)
+        emit_id_validity(out, false);
     fprintf(
         out,
         "DICE_HIDE const char *dice_%s_name_(%s_id id)\n{\n    switch (id) {\n",
@@ -1825,15 +1840,12 @@ emit_header(FILE *out)
           out);
     emit_route_expression(out, subs, nsubs, "S", "C", "E");
     fputs("\n#endif\n", out);
-    int max_event = 0, max_chain = 6;
-    for (size_t i = 0; i < nids; i++) {
-        int *max = ids[i].chain ? &max_chain : &max_event;
-        if (ids[i].id > *max)
-            *max = ids[i].id;
+    for (size_t i = 0; i < nids; i++)
         fprintf(out, "#define %s %d\n", ids[i].name, ids[i].id);
-    }
-    fprintf(out, "#define MAX_TYPES %d\n#define MAX_CHAINS %d\n", max_event + 1,
-            max_chain + 1);
+    fprintf(out, "#define MAX_TYPES %d\n#define MAX_CHAINS %d\n", event_bound,
+            chain_bound);
+    emit_id_validity(out, true);
+    fputs("#define DICE_CHAIN_DECLARED_ dice_chain_valid_\n", out);
     fputs(source_text("public"), out);
     fputs("#ifdef DICE_ROLL_RUNTIME\n", out);
     fprintf(out, "#define MEMPOOL_SIZE UINT64_C(%" PRIu64 ")\n", mempool_size);
@@ -1881,8 +1893,8 @@ emit_header(FILE *out)
         "static inline __attribute__((always_inline)) enum ps_err\n"
         "dice_publish_inline_(chain_id chain, type_id type, void *event, "
         "struct metadata *md)\n{\n"
-        "    if (unlikely(type == ANY_EVENT || type >= MAX_TYPES || "
-        "chain >= MAX_CHAINS)) return PS_INVALID;\n"
+        "    if (unlikely(!ps_publish_ids_valid_(chain, type))) return "
+        "PS_INVALID;\n"
         "    if (unlikely(!ready_) && !ps_initd_())\n"
         "        return PS_STOP_CHAIN;\n"
         "    log_debug(\"Dispatch %s/%s\", ps_chain_str(chain), "
@@ -1914,8 +1926,8 @@ emit_header(FILE *out)
         "dice_publish_inline_nested_(chain_id chain, type_id type, void "
         "*event, "
         "struct metadata *md)\n{\n"
-        "    if (unlikely(type == ANY_EVENT || type >= MAX_TYPES || "
-        "chain >= MAX_CHAINS)) return PS_INVALID;\n"
+        "    if (unlikely(!ps_publish_ids_valid_(chain, type))) return "
+        "PS_INVALID;\n"
         "    if (unlikely(!ready_) && !ps_initd_())\n"
         "        return PS_STOP_CHAIN;\n"
         "    enum ps_err err = dice_dispatch_inline_nested_(chain, type, "

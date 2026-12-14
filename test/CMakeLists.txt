@@ -91,6 +91,19 @@ foreach(TARGET ${TARGETS})
   target_link_libraries(${TARGET} PRIVATE pthread)
 endforeach()
 
+add_executable(pubsub_box_bounds pubsub_subscription_bounds.c)
+target_compile_definitions(pubsub_box_bounds PRIVATE TEST_BOXED)
+target_link_libraries(pubsub_box_bounds PRIVATE dice.o dice-pubsub-box.o ${CMAKE_DL_LIBS})
+add_test(NAME pubsub_box_bounds COMMAND pubsub_box_bounds)
+
+add_executable(pubsub_sealed_bounds pubsub_subscription_bounds.c
+               ../src/dice/pubsub.c ../src/dice/registry.c
+               "${PROJECT_BINARY_DIR}/src/dice/dispatch.c")
+add_dependencies(pubsub_sealed_bounds expand-dispatch)
+target_compile_definitions(pubsub_sealed_bounds PRIVATE DICE_PUBSUB_SEALED)
+target_link_libraries(pubsub_sealed_bounds PRIVATE dice.h)
+add_test(NAME pubsub_sealed_bounds COMMAND pubsub_sealed_bounds)
+
 add_custom_target(expand-tests)
 add_subdirectory(self)
 add_subdirectory(interpose)

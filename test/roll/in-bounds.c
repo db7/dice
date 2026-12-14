@@ -17,6 +17,18 @@ hit(char value)
 PS_SUBSCRIBE_SLOT(CHAIN_FLOW, ANY_EVENT, SLOT_LINKED, { hit('L'); })
 PS_SUBSCRIBE_SLOT(CHAIN_FLOW, EVENT_DICE_NOP, SLOT_LINKED, { hit('E'); })
 
+static enum ps_err
+noop(chain_id chain, type_id type, void *event, struct metadata *md)
+{
+    (void)chain;
+    (void)type;
+    (void)event;
+    (void)md;
+    return PS_OK;
+}
+
+PS_SUBSCRIBE_SLOT(CHAIN_FLOW, EVENT_HIGH, SLOT_EXACT_ONLY, { return PS_OK; })
+
 #if DICE_CALLBACKS
 static unsigned stop_after;
 
@@ -44,29 +56,44 @@ exact(chain_id chain, type_id type, void *event, struct metadata *md)
 #endif
 
 static enum ps_err
-publish(unsigned path, type_id type)
+publish(unsigned path, chain_id chain, type_id type)
 {
 #if !DICE_CHECK_ROUTES
     if (path == 0)
-        return (ps_publish)(CHAIN_FLOW, type, NULL, NULL);
+        return (ps_publish)(chain, type, NULL, NULL);
     if (path == 1)
-        return dice_publish_internal_(CHAIN_FLOW, type, NULL, NULL);
+        return dice_publish_internal_(chain, type, NULL, NULL);
     #if DICE_HEADER_DISPATCH
     if (path == 2)
-        return dice_publish_inline_(CHAIN_FLOW, type, NULL, NULL);
+        return dice_publish_inline_(chain, type, NULL, NULL);
     if (path == 3)
-        return dice_publish_inline_nested_(CHAIN_FLOW, type, NULL, NULL);
+        return dice_publish_inline_nested_(chain, type, NULL, NULL);
     #endif
 #endif
     (void)path;
-    return ps_publish(CHAIN_FLOW, type, NULL, NULL);
+    return ps_publish(chain, type, NULL, NULL);
 }
 
 int
 main(void)
 {
+    for (unsigned path = 0; path < 5; path++) {
+        assert(publish(path, 10, EVENT_DICE_NOP) == PS_INVALID);
+        assert(publish(path, MAX_CHAINS, EVENT_DICE_NOP) == PS_INVALID);
+        assert(publish(path, UINT16_MAX, EVENT_DICE_NOP) == PS_INVALID);
+        assert(publish(path, CHAIN_FLOW, MAX_TYPES) == PS_INVALID);
+    }
+    assert((ps_publish)(10, EVENT_DICE_NOP, NULL, NULL) == PS_INVALID);
+    assert(ps_subscribe(CHAIN_FLOW, MAX_TYPES, noop, SLOT_EXACT_ONLY) ==
+           PS_INVALID);
+    assert(ps_subscribe(MAX_CHAINS, EVENT_HIGH, noop, SLOT_EXACT_ONLY) ==
+           PS_INVALID);
+    assert(ps_subscribe(10, EVENT_HIGH, noop, SLOT_EXACT_ONLY) == PS_INVALID);
     /* An in-range gap succeeds even before any callbacks are registered. */
-    assert(publish(4, 103) == PS_OK);
+    assert(publish(4, CHAIN_FLOW, 103) == PS_OK);
+    assert(!strcmp(hits, "L"));
+    count = 0;
+    PS_PUBLISH(CHAIN_FLOW, 103, NULL, NULL);
     assert(!strcmp(hits, "L"));
 #if DICE_CALLBACKS
     assert(ps_subscribe(CHAIN_FLOW, ANY_EVENT, wildcard, SLOT_REGISTERED) ==
@@ -84,7 +111,7 @@ main(void)
         type_id valid[] = {1, 103, EVENT_HIGH - 1, EVENT_HIGH, EVENT_DICE_NOP};
         for (unsigned i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
             count = 0;
-            assert(publish(path, valid[i]) == PS_OK);
+            assert(publish(path, CHAIN_FLOW, valid[i]) == PS_OK);
 #if DICE_EXTENSION_CALLBACKS
             assert(!strcmp(hits, valid[i] == EVENT_DICE_NOP ? "EXWW" : "LWWW"));
 #elif DICE_CALLBACKS
@@ -94,22 +121,30 @@ main(void)
 #endif
         }
         count = 0;
-        assert(publish(path, ANY_EVENT) == PS_INVALID);
-        assert(publish(path, MAX_TYPES) == PS_INVALID);
-        assert(publish(path, UINT16_MAX) == PS_INVALID);
+        assert(publish(path, CHAIN_FLOW, ANY_EVENT) == PS_INVALID);
+        assert(publish(path, CHAIN_FLOW, MAX_TYPES) == PS_INVALID);
+        assert(publish(path, CHAIN_FLOW, UINT16_MAX) == PS_INVALID);
         assert(count == 0);
 #if DICE_CALLBACKS
         stop_after = 2;
-        assert(publish(path, 103) == PS_STOP_CHAIN);
+        assert(publish(path, CHAIN_FLOW, 103) == PS_STOP_CHAIN);
         assert(!strcmp(hits, "LW"));
     #if DICE_EXTENSION_CALLBACKS
         count      = 0;
         stop_after = 3;
-        assert(publish(path, 103) == PS_STOP_CHAIN);
+        assert(publish(path, CHAIN_FLOW, 103) == PS_STOP_CHAIN);
         assert(!strcmp(hits, "LWW"));
     #endif
         stop_after = 0;
 #endif
     }
+#if DICE_EXTENSION_CALLBACKS
+    /* At the same extension slot exact handlers run before wildcards;
+     * later slots still follow both. */
+    assert(ps_subscribe(CHAIN_FLOW, EVENT_HIGH, exact, 10) == PS_OK);
+    count = 0;
+    assert(publish(4, CHAIN_FLOW, EVENT_HIGH) == PS_OK);
+    assert(!strcmp(hits, "LWXWW"));
+#endif
     return 0;
 }

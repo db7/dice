@@ -19,6 +19,8 @@ DICE_HIDE enum ps_err
 ps_publish(const chain_id chain, const type_id type, void *event,
            struct metadata *md)
 {
+    if (!ps_publish_ids_valid_(chain, type))
+        return PS_INVALID;
     if (PS_NOT_INITD_())
         return PS_STOP_CHAIN;
 
@@ -34,7 +36,8 @@ ps_publish(const chain_id chain, const type_id type, void *event,
 DICE_HIDE int
 ps_subscribe(chain_id chain, type_id type, ps_callback_f cb, int slot)
 {
-    (void)type;
+    if (!ps_subscribe_ids_valid_(chain, type))
+        return PS_INVALID;
     (void)cb;
     if (ps_dispatch_chain_on_(chain) && slot <= ps_dispatch_max()) {
         // Ignore the subscription of dispatch handlers. publications reach them

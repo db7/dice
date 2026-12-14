@@ -29,7 +29,6 @@ DICE_HIDE enum ps_err ps_dispatch_(chain_id, type_id, void *,
 DICE_HIDE enum ps_err dice_publish_internal_(chain_id, type_id, void *,
                                              struct metadata *);
 DICE_HIDE int ps_subscribe_(chain_id, type_id, ps_callback_f, int);
-DICE_HIDE bool dice_chain_valid_(chain_id);
 DICE_HIDE bool dice_event_valid_(type_id);
 DICE_HIDE const char *dice_chain_name_(chain_id);
 DICE_HIDE const char *dice_event_name_(type_id);

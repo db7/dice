@@ -61,12 +61,7 @@ bool ps_dispatch_chain_on_(chain_id);
 
     #if PUBSUB_EXTENSION_CALLBACKS_
 struct chain {
-        #ifdef DICE_ROLL_RUNTIME
-    /* The last bucket serves undeclared in-range IDs in compact tables. */
-    struct type types[PS_TYPE_COUNT + 1];
-        #else
     struct type types[PS_TYPE_COUNT];
-        #endif
 };
 
 static struct chain chains_[PS_CHAIN_COUNT];
@@ -75,10 +70,8 @@ static struct chain chains_[PS_CHAIN_COUNT];
 static struct type *
 ps_callback_list_(chain_id chain, type_id type)
 {
-    if (unlikely(type == ANY_EVENT || type >= MAX_TYPES))
-        return NULL;
     size_t c = PS_CHAIN_INDEX(chain), t = PS_TYPE_INDEX(type);
-    if (unlikely(c >= PS_CHAIN_COUNT || !t || t > PS_TYPE_COUNT))
+    if (c >= PS_CHAIN_COUNT || t >= PS_TYPE_COUNT)
         return NULL;
     return &chains_[c].types[t];
 }
@@ -229,7 +222,7 @@ ps_subscribe_type_(chain_id chain, type_id type, ps_callback_f cb, int slot,
 DICE_HIDE int
 ps_subscribe_(chain_id chain, type_id type, ps_callback_f cb, int slot)
 {
-    if (chain >= MAX_CHAINS || type >= MAX_TYPES)
+    if (!ps_subscribe_ids_valid_(chain, type))
         return PS_INVALID;
         #ifdef DICE_ROLL_RUNTIME
     if (!cb || slot < 0)
@@ -242,29 +235,19 @@ ps_subscribe_(chain_id chain, type_id type, ps_callback_f cb, int slot)
     log_debug("=== subscribe %s/%s/%d", ps_chain_str(chain), ps_type_str(type),
               slot);
 
+        #ifdef DICE_ROLL_RUNTIME
+    /* Index zero stores extension wildcards once per chain. */
+    return ps_subscribe_type_(chain, type, cb, slot, type == ANY_EVENT);
+        #else
     if (type != ANY_EVENT)
         return ps_subscribe_type_(chain, type, cb, slot, false);
-
-    int err;
-        #ifdef DICE_ROLL_RUNTIME
-    /* Expand over storage indexes, including numeric gaps in direct tables
-     * and the undeclared-ID bucket in compact tables. */
-    size_t c = PS_CHAIN_INDEX(chain);
-    if (c >= PS_CHAIN_COUNT)
-        return PS_INVALID;
-    for (size_t i = 1; i <= PS_TYPE_COUNT; i++) {
-        err = ps_subscribe_list_(&chains_[c].types[i], chain, ANY_EVENT, cb,
-                                 slot, true);
+    for (size_t i = 1; i < MAX_TYPES; i++) {
+        int err = ps_subscribe_type_(chain, i, cb, slot, true);
         if (err != PS_OK)
             return err;
-        #else
-    for (size_t i = 1; i < MAX_TYPES; i++) {
-        if ((err = ps_subscribe_type_(chain, i, cb, slot, true)) != 0)
-            return err;
-        #endif
     }
-
     return PS_OK;
+        #endif
 }
 
         #ifndef DICE_ROLL_RUNTIME
@@ -303,16 +286,20 @@ ps_callback_(const chain_id chain, const type_id type, void *event,
              struct metadata *md)
 {
         #ifdef DICE_ROLL_RUNTIME
-    struct type *ev = ps_callback_list_(chain, type);
-    if (unlikely(!ev))
-        return PS_INVALID;
-    return ps_callback_invoke_(ev->head, chain, type, event, md);
+    /* Both lists are sorted by slot. Exact callbacks precede wildcards at
+     * equal slots, just as when they occupied one expanded list. */
+    struct type *ev   = ps_callback_list_(chain, type);
+    struct sub *exact = ev ? ev->head : NULL;
+    struct sub *wild  = chains_[PS_CHAIN_INDEX(chain)].types[0].head;
+    while (exact && wild) {
+        struct sub **next = exact->slot <= wild->slot ? &exact : &wild;
+        struct sub *sub   = *next;
+        *next             = sub->next;
+        if (sub->cb(chain, type, event, md) == PS_STOP_CHAIN)
+            return PS_STOP_CHAIN;
+    }
+    return ps_callback_invoke_(exact ? exact : wild, chain, type, event, md);
         #else
-    if (unlikely(chain >= MAX_CHAINS))
-        return PS_INVALID;
-    if (unlikely(type == ANY_EVENT || type >= MAX_TYPES))
-        return PS_INVALID;
-
     struct type *ev = &chains_[chain].types[type];
     struct sub *cur = ev->head;
     while (cur) {
@@ -342,7 +329,8 @@ ps_subscribe_(chain_id chain, type_id type, ps_callback_f cb, int slot)
 PUBSUB_API_ int
 ps_subscribe(chain_id chain, type_id type, ps_callback_f cb, int slot)
 {
-    (void)type;
+    if (!ps_subscribe_ids_valid_(chain, type))
+        return PS_INVALID;
     (void)cb;
     if ((ps_dispatch_chain_on_(chain) && slot <= ps_dispatch_max()) ||
         chain == CHAIN_DICE_CONTROL)
@@ -375,7 +363,7 @@ PUBSUB_API_ enum ps_err
 ps_publish(const chain_id chain, const type_id type, void *event,
            struct metadata *md)
 {
-    if (unlikely(type == ANY_EVENT || type >= MAX_TYPES || chain >= MAX_CHAINS))
+    if (unlikely(!ps_publish_ids_valid_(chain, type)))
         return PS_INVALID;
     log_debug("=== ps_publish %s/%s", ps_chain_str(chain), ps_type_str(type));
     if (PS_NOT_INITD_())
@@ -403,7 +391,7 @@ PUBSUB_API_ enum ps_err
 ps_publish(const chain_id chain, const type_id type, void *event,
            struct metadata *md)
 {
-    if (unlikely(type == ANY_EVENT || type >= MAX_TYPES || chain >= MAX_CHAINS))
+    if (unlikely(!ps_publish_ids_valid_(chain, type)))
         return PS_INVALID;
     if (PS_NOT_INITD_())
         return PS_STOP_CHAIN;
@@ -436,15 +424,15 @@ dice_require_abi(const char *configuration)
 PUBSUB_API_ int(ps_subscribe)(chain_id chain, type_id type,
                               ps_callback_f callback, int slot)
 {
+    if (!ps_subscribe_ids_valid_(chain, type) ||
+        (type != ANY_EVENT && !dice_event_valid_(type)) || !callback ||
+        slot < 0)
+        return PS_INVALID;
     #if DICE_CHECK_ROUTES
     if (!(DICE_EXTENSION_CALLBACKS && slot > DICE_LAST_KNOWN_SLOT) &&
         !dice_subscribes_allowed_(slot, chain, type))
         dice_route_error_("subscribes", slot, chain, type);
     #endif
-    if (!dice_chain_valid_(chain) ||
-        (type != ANY_EVENT && !dice_event_valid_(type)) || !callback ||
-        slot < 0)
-        return PS_INVALID;
     #if DICE_CALLBACKS
     if (slot <= DICE_LAST_KNOWN_SLOT)
         return dice_subscribe_known_(chain, type, callback, slot);
@@ -463,12 +451,12 @@ dice_subscribe_abi(const char *configuration, chain_id chain, type_id type,
 PUBSUB_API_ enum ps_err(ps_publish)(chain_id chain, type_id type, void *event,
                                     struct metadata *md)
 {
+    if (unlikely(!ps_publish_ids_valid_(chain, type)))
+        return PS_INVALID;
     #if DICE_CHECK_ROUTES
     /* Function pointers cannot carry the caller's slot. */
     dice_route_error_("publishes (missing slot context)", -1, chain, type);
     #endif
-    if (unlikely(type == ANY_EVENT || type >= MAX_TYPES || chain >= MAX_CHAINS))
-        return PS_INVALID;
     return dice_publish_internal_(chain, type, event, md);
 }
 
@@ -477,11 +465,10 @@ PUBSUB_API_ enum ps_err
 dice_publish_checked(int slot, chain_id chain, type_id type, void *event,
                      struct metadata *md)
 {
-    if (unlikely(type == ANY_EVENT || type >= MAX_TYPES || chain >= MAX_CHAINS))
+    if (unlikely(!ps_publish_ids_valid_(chain, type)))
         return PS_INVALID;
-    if (!dice_chain_valid_(chain) ||
-        (!(DICE_EXTENSION_CALLBACKS && slot > DICE_LAST_KNOWN_SLOT) &&
-         !dice_publishes_allowed_(slot, chain, type)))
+    if (!(DICE_EXTENSION_CALLBACKS && slot > DICE_LAST_KNOWN_SLOT) &&
+        !dice_publishes_allowed_(slot, chain, type))
         dice_route_error_("publishes", slot, chain, type);
     return dice_publish_internal_(chain, type, event, md);
 }

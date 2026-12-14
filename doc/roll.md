@@ -77,11 +77,16 @@ Events and chains are inferred from `subscribes` and `publishes`; explicit
 `before` and `after` establish handler order. Missing optional ordering targets
 are ignored; use `require` for dependencies that must exist.
 
+Only declared chains accept publications and subscriptions. An unknown chain
+returns `PS_INVALID`, including when route checking is enabled.
 Published event IDs must be greater than `ANY_EVENT` and less than `MAX_TYPES`,
 which is the highest declared event ID plus one. Undeclared IDs within that
 range reach wildcard subscriptions. Explicit subscriptions require declared
 event IDs; at each configured slot, an explicit subscription takes precedence
-over the wildcard.
+over the wildcard. The callback table index is a storage detail. A compact
+table can have no event-specific entry for a valid numeric ID. Such an event
+still reaches wildcard subscribers. Extension slots store each wildcard once
+per chain and invoke exact callbacks first at equal slots.
 
 Callbacks are enabled by default. Loadable modules use the same generated
 header and define `DICE_PLUGIN_MODULE`; load them before initialization if they

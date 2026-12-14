@@ -23,10 +23,15 @@ main(void)
     ensure(ps_subscribe(MAX_CHAINS, ANY_EVENT, count_event, slot) ==
            PS_INVALID);
 
+    ensure(ps_publish(MAX_CHAINS, EVENT_DICE_NOP, NULL, NULL) == PS_INVALID);
+    ensure(ps_publish(CHAIN_DICE_CONTROL, MAX_TYPES, NULL, NULL) == PS_INVALID);
+    ensure(ps_publish(CHAIN_DICE_CONTROL, ANY_EVENT, NULL, NULL) == PS_INVALID);
+#if !defined(TEST_BOXED) && !defined(DICE_PUBSUB_SEALED)
     ensure(ps_subscribe(MAX_CHAINS - 1, MAX_TYPES - 1, count_event, slot) ==
            PS_OK);
     int calls = 0;
     ensure(ps_publish(MAX_CHAINS - 1, MAX_TYPES - 1, &calls, NULL) == PS_OK);
     ensure(calls == 1);
+#endif
     return 0;
 }

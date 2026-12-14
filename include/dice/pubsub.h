@@ -34,6 +34,23 @@
 #include <vsync/atomic.h>
 #include <vsync/atomic/internal/macros.h>
 
+/* Generated configurations explicitly declare the available chains. */
+static inline bool
+ps_subscribe_ids_valid_(chain_id chain, type_id type)
+{
+#ifdef DICE_CHAIN_DECLARED_
+    return DICE_CHAIN_DECLARED_(chain) && type < MAX_TYPES;
+#else
+    return chain < MAX_CHAINS && type < MAX_TYPES;
+#endif
+}
+
+static inline bool
+ps_publish_ids_valid_(chain_id chain, type_id type)
+{
+    return type != ANY_EVENT && ps_subscribe_ids_valid_(chain, type);
+}
+
 /* Return values of ps_publish. */
 enum ps_err {
     PS_OK          = 0,
