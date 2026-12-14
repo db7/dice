@@ -49,11 +49,6 @@ trampoline_(void *targ)
 INTERPOSE(int, pthread_create, pthread_t *thread, const pthread_attr_t *attr,
           void *(*run)(void *), void *arg)
 {
-    trampoline_t *t = mempool_alloc(sizeof(*t));
-    if (t == NULL)
-        return EAGAIN;
-    *t = (trampoline_t){.arg = arg, .run = run};
-
     struct pthread_create_event ev = {
         .pc     = INTERPOSE_PC,
         .thread = thread,
@@ -65,9 +60,16 @@ INTERPOSE(int, pthread_create, pthread_t *thread, const pthread_attr_t *attr,
 
     struct metadata md = {0};
     PS_PUBLISH(CHAIN_INTERCEPT_BEFORE, EVENT_THREAD_CREATE, &ev, &md);
-    ev.ret = ev.func(ev.thread, ev.attr, trampoline_, t);
-    if (ev.ret != 0)
-        mempool_free(t);
+    trampoline_t *t = mempool_alloc(sizeof(*t));
+    if (t == NULL) {
+        ev.ret = EAGAIN;
+    } else {
+        *t     = (trampoline_t){.run = ev.run, .arg = ev.arg};
+        ev.ret = ev.func(ev.thread, ev.attr, trampoline_, t);
+        /* On success the child owns t and may already have freed it. */
+        if (ev.ret != 0)
+            mempool_free(t);
+    }
     PS_PUBLISH(CHAIN_INTERCEPT_AFTER, EVENT_THREAD_CREATE, &ev, &md);
     return ev.ret;
 }

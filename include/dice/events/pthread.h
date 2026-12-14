@@ -69,6 +69,10 @@
     #define HAVE_PTHREAD_CLOCKWAIT_LOCK
 #endif
 
+/* BEFORE may replace the arguments and func. A replacement func must start
+ * the supplied routine exactly once on success and never on failure.
+ * Trampoline allocation happens after BEFORE. On exhaustion, AFTER receives
+ * EAGAIN and func is skipped. Subscribers run under normal resource limits. */
 struct pthread_create_event {
     const void *pc;
     pthread_t *thread;
